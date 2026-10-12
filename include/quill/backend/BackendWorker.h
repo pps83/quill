@@ -658,6 +658,9 @@ private:
       _invoke_poll_hook(_options.backend_worker_on_poll_begin);
     }
 
+    // Before reading the queues, so a new thread finds a context even while the backend is busy
+    _thread_context_manager.add_spare_thread_context(_options.max_pooled_thread_contexts);
+
     // load all contexts locally
     _update_active_thread_contexts_cache();
 
@@ -2611,8 +2614,12 @@ private:
             // Lazy initialise the _transit_event_buffer for this thread_context
             thread_context->_transit_event_buffer =
               std::make_shared<TransitEventBuffer>(_options.transit_event_buffer_initial_capacity);
+          }
 
-            // A batch in progress has not seen this thread yet
+          // A batch in progress has not seen this thread yet; a recycled context keeps its transit buffer
+          if (!thread_context->_seen_by_backend)
+          {
+            thread_context->_seen_by_backend = true;
             _new_thread_contexts.push_back(thread_context);
           }
         }
@@ -2691,7 +2698,12 @@ private:
       // try to acquire the lock multiple times, but it should be fine as it is unlikely to have
       // that many to remove
       _check_failure_counter(*found_invalid_and_empty_thread_context);
-      _thread_context_manager.remove_shared_invalidated_thread_context(*found_invalid_and_empty_thread_context);
+
+      // A pooled context starts its next thread without this thread's MDC and ordering state
+      (*found_invalid_and_empty_thread_context)->_backend_mdc_state.reset();
+      (*found_invalid_and_empty_thread_context)->_timestamp_ordering_grace_deadline = 0;
+      _thread_context_manager.remove_shared_invalidated_thread_context(
+        *found_invalid_and_empty_thread_context, _options.max_pooled_thread_contexts);
 
       // We also need to remove it from _thread_context_cache, that is used only by the backend
       _active_thread_contexts_cache.erase(found_invalid_and_empty_thread_context);
