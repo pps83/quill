@@ -629,6 +629,18 @@ private:
 };
 
 /**
+ * The calling thread's context as the frontend caches it, and whether the thread already released
+ * it at its exit: a log from a later thread_local destructor is then refused. The context is
+ * cached under the type of its queue, so that a logger of another queue type does not find it and
+ * asks get_local_thread_context(), which refuses it
+ */
+struct FrontendThreadState
+{
+  static inline QUILL_THREAD_LOCAL ThreadContext* thread_context[4] = {nullptr, nullptr, nullptr, nullptr};
+  static inline QUILL_THREAD_LOCAL bool released = false;
+};
+
+/**
  * @return the context of the calling thread. Its queue is created with TFrontendOptions on the
  * thread's first use
  * @throws QuillError if the thread's queue was created with other FrontendOptions values
