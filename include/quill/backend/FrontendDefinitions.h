@@ -68,9 +68,7 @@ private:
   {
     check_frontend_options(frontend_options);
 
-    return std::make_shared<ThreadContext>(
-      frontend_options.queue_type, frontend_options.initial_queue_capacity,
-      frontend_options.unbounded_queue_max_capacity, frontend_options.huge_pages_policy);
+    return ThreadContextManager::instance().acquire_thread_context(frontend_options);
   }
 
 private:
