@@ -241,7 +241,7 @@ public:
       }
     }
 
-    detail::ThreadContext* const thread_context = _thread_context;
+    detail::ThreadContext* const thread_context = detail::FrontendThreadState::thread_context;
 
     if (QUILL_UNLIKELY(thread_context == nullptr))
     {
@@ -395,7 +395,7 @@ public:
       }
     }
 
-    detail::ThreadContext* const thread_context = _thread_context;
+    detail::ThreadContext* const thread_context = detail::FrontendThreadState::thread_context;
 
     if (QUILL_UNLIKELY(thread_context == nullptr))
     {
@@ -557,7 +557,7 @@ public:
           }
         }
 
-        detail::ThreadContext* const thread_context = _thread_context;
+        detail::ThreadContext* const thread_context = detail::FrontendThreadState::thread_context;
 
         if (QUILL_UNLIKELY(thread_context == nullptr))
         {
@@ -613,12 +613,12 @@ public:
       }
     }
 
-    if (QUILL_UNLIKELY(_thread_context == nullptr))
+    detail::ThreadContext* const thread_context = _local_thread_context();
+    if (QUILL_UNLIKELY(thread_context == nullptr))
     {
-      _thread_context = detail::get_local_thread_context<frontend_options_t>();
+      return false;
     }
 
-    detail::ThreadContext* const thread_context = _thread_context;
     queue_t& queue = thread_context->get_spsc_queue<frontend_options_t::queue_type>();
 
     uint32_t const line = metadata.copied_line();
@@ -693,12 +693,12 @@ public:
     QUILL_ASSERT(_valid.load(std::memory_order_acquire),
                  "Attempting to log with an invalidated logger");
 
-    if (QUILL_UNLIKELY(_thread_context == nullptr))
+    detail::ThreadContext* const thread_context = _local_thread_context();
+    if (QUILL_UNLIKELY(thread_context == nullptr))
     {
-      _thread_context = detail::get_local_thread_context<frontend_options_t>();
+      return false;
     }
 
-    detail::ThreadContext* const thread_context = _thread_context;
     queue_t& queue = thread_context->get_spsc_queue<frontend_options_t::queue_type>();
 
     size_t total_size{s_header_size + detail::args_size_prefix_v<Args...>};
@@ -908,9 +908,15 @@ public:
     uint32_t attempt{0};
     while (!_enqueue_flush_event(&macro_metadata, reinterpret_cast<uintptr_t>(backend_thread_flushed_ptr)))
     {
+      // A thread that released its context at its exit cannot enqueue the request
+      if (QUILL_UNLIKELY(detail::FrontendThreadState::thread_context == nullptr))
+      {
+        return;
+      }
+
       if constexpr (using_unbounded_queue)
       {
-        if (_thread_context->last_event_larger_than_queue())
+        if (detail::FrontendThreadState::thread_context->last_event_larger_than_queue())
         {
           QUILL_THROW(QuillError{"Could not grow the queue to enqueue the flush request"});
         }
@@ -957,7 +963,8 @@ private:
         return false;
       }
 
-      if (QUILL_UNLIKELY(_thread_context->last_event_larger_than_queue()))
+      if (QUILL_UNLIKELY(detail::FrontendThreadState::thread_context == nullptr ||
+                         detail::FrontendThreadState::thread_context->last_event_larger_than_queue()))
       {
         return false;
       }
@@ -981,12 +988,12 @@ private:
    */
   QUILL_NODISCARD bool _enqueue_flush_event(MacroMetadata const* macro_metadata, uintptr_t flush_flag)
   {
-    if (QUILL_UNLIKELY(_thread_context == nullptr))
+    detail::ThreadContext* const thread_context = _local_thread_context();
+    if (QUILL_UNLIKELY(thread_context == nullptr))
     {
-      _thread_context = detail::get_local_thread_context<frontend_options_t>();
+      return false;
     }
 
-    detail::ThreadContext* const thread_context = _thread_context;
     queue_t& queue = thread_context->get_spsc_queue<frontend_options_t::queue_type>();
 
     constexpr size_t total_size = s_header_size + sizeof(flush_flag);
@@ -1065,17 +1072,31 @@ private:
   }
 
   /**
+   * The calling thread's context, set up by its first log; null once the thread released it at its
+   * exit, when a log from a later thread_local destructor is refused
+   */
+  QUILL_NODISCARD static detail::ThreadContext* _local_thread_context()
+  {
+    if (QUILL_UNLIKELY(detail::FrontendThreadState::thread_context == nullptr) &&
+        !detail::FrontendThreadState::released)
+    {
+      detail::FrontendThreadState::thread_context = detail::get_local_thread_context<frontend_options_t>();
+    }
+    return detail::FrontendThreadState::thread_context;
+  }
+
+  /**
    * Reserves space for a metric when the fast path cannot commit it directly.
    */
   QUILL_NODISCARD QUILL_NOINLINE QUILL_NOCLONE bool _publish_metric_noinline(MetricMetadata const* metric_metadata,
                                                                              double value)
   {
-    if (QUILL_UNLIKELY(_thread_context == nullptr))
+    detail::ThreadContext* const thread_context = _local_thread_context();
+    if (QUILL_UNLIKELY(thread_context == nullptr))
     {
-      _thread_context = detail::get_local_thread_context<frontend_options_t>();
+      return false;
     }
 
-    detail::ThreadContext* const thread_context = _thread_context;
     queue_t& queue = thread_context->get_spsc_queue<frontend_options_t::queue_type>();
 
     constexpr size_t total_size = s_header_size;
@@ -1111,12 +1132,12 @@ private:
     MacroMetadata const* macro_metadata, size_t total_size, detail::StaticRuntimeMetadata const* static_runtime_metadata,
     typename detail::slow_path_arg<OriginalArgs>::type... fmt_args)
   {
-    if (QUILL_UNLIKELY(_thread_context == nullptr))
+    detail::ThreadContext* const thread_context = _local_thread_context();
+    if (QUILL_UNLIKELY(thread_context == nullptr))
     {
-      _thread_context = detail::get_local_thread_context<frontend_options_t>();
+      return false;
     }
 
-    detail::ThreadContext* const thread_context = _thread_context;
     queue_t& queue = thread_context->get_spsc_queue<frontend_options_t::queue_type>();
 
     if (total_size == 0)
@@ -1199,12 +1220,12 @@ private:
     static constexpr MacroMetadata macro_metadata{
       "", "", "", nullptr, LogLevel::None, MacroMetadata::Event::DynamicMetric};
 
-    if (QUILL_UNLIKELY(_thread_context == nullptr))
+    detail::ThreadContext* const thread_context = _local_thread_context();
+    if (QUILL_UNLIKELY(thread_context == nullptr))
     {
-      _thread_context = detail::get_local_thread_context<frontend_options_t>();
+      return false;
     }
 
-    detail::ThreadContext* const thread_context = _thread_context;
     auto& size_cache = thread_context->get_conditional_arg_size_cache();
 
     size_t const label_count = labels.size();
