@@ -43,6 +43,10 @@ public:
   /***/
   ~ScopedThreadContext() noexcept
   {
+    // Once invalid the context may be freed or pooled for another thread, so this one stops using it
+    FrontendThreadState::thread_context = nullptr;
+    FrontendThreadState::released = true;
+
     // This destructor will get called when the thread that created this wrapper stops
     // we will only invalidate the thread context
     // The backend thread will empty an invalidated ThreadContext and then remove it from
