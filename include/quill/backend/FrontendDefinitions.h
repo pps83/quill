@@ -49,7 +49,13 @@ public:
     // There is only exception for the thread who owns the ThreadContextManager the
     // main thread. The thread context of the main thread can get deleted before getting invalidated
     // Count retirement before publishing invalidity: the backend may remove it immediately.
-    ThreadContextManager::instance().add_invalid_thread_context();
+    // A quill::GlobalState may have destroyed the manager already; destroy_instance waits for us.
+    ThreadContextManager::retiring_threads().fetch_add(1);
+    if (ThreadContextManager* manager = ThreadContextManager::instance_ptr().load())
+    {
+      manager->add_invalid_thread_context();
+    }
+    ThreadContextManager::retiring_threads().fetch_sub(1);
     _thread_context->mark_invalid();
   }
 
