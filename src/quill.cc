@@ -169,6 +169,7 @@ import std;
 #include "quill/DeferredFormatCodec.h"
 #include "quill/DirectFormatCodec.h"
 #include "quill/Frontend.h"
+#include "quill/GlobalState.h"
 #include "quill/LogFunctions.h"
 #include "quill/Logger.h"
 #include "quill/MemberwiseCodec.h"

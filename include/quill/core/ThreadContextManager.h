@@ -21,6 +21,7 @@
   #include <new>
   #include <string>
   #include <string_view>
+  #include <thread>
   #include <type_traits>
   #include <vector>
 #endif
@@ -341,8 +342,38 @@ public:
   /***/
   QUILL_EXPORT static inline ThreadContextManager& instance() noexcept
   {
-    static ThreadContextManager instance;
+    return *instance_ptr().load(std::memory_order_acquire);
+  }
+
+  /**
+   * Never destroyed at exit: a quill::GlobalState, if there is one, destroys it
+   */
+  QUILL_EXPORT static inline std::atomic<ThreadContextManager*>& instance_ptr() noexcept
+  {
+    static std::atomic<ThreadContextManager*> instance{new ThreadContextManager()};
     return instance;
+  }
+
+  /**
+   * Threads inside ~ScopedThreadContext's use of the manager, which destroy_instance waits for.
+   * Sequentially consistent with instance_ptr: either a thread sees no manager or destroy_instance
+   * sees the thread
+   */
+  QUILL_EXPORT static inline std::atomic<int>& retiring_threads() noexcept
+  {
+    static std::atomic<int> count{0};
+    return count;
+  }
+
+  /***/
+  static void destroy_instance() noexcept
+  {
+    ThreadContextManager* const manager = instance_ptr().exchange(nullptr);
+    while (retiring_threads().load() != 0)
+    {
+      std::this_thread::yield();
+    }
+    delete manager;
   }
 
   /***/
