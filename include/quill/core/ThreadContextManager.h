@@ -642,6 +642,16 @@ inline void check_frontend_options(FrontendOptionsValues const& frontend_options
   }
 }
 
+/**
+ * The calling thread's context as the frontend caches it, and whether the thread already released
+ * it at its exit: a log from a later thread_local destructor is then refused
+ */
+struct FrontendThreadState
+{
+  static inline QUILL_THREAD_LOCAL ThreadContext* thread_context = nullptr;
+  static inline QUILL_THREAD_LOCAL bool released = false;
+};
+
 /***/
 template <typename TFrontendOptions>
 QUILL_NODISCARD QUILL_ATTRIBUTE_HOT ThreadContext* get_local_thread_context()
