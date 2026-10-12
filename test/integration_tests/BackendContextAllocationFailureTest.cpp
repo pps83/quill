@@ -61,6 +61,8 @@ TEST_CASE("backend_retries_context_discovery_after_allocation_failure")
   quill::BackendOptions options;
   options.log_timestamp_ordering_grace_period = std::chrono::microseconds{0};
   options.wait_for_queues_to_empty_before_exit = false;
+  // Each thread gets a new context, as this test needs: a pooled one keeps its transit buffer
+  options.max_pooled_thread_contexts = 0;
   options.error_notifier = [&errors](std::string const&) { ++errors; };
   auto* worker = quill::Backend::acquire_manual_backend_worker();
   worker->init(options);
