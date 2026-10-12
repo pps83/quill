@@ -91,7 +91,7 @@ public:
   /***/
   ThreadContext(QueueType queue_type, size_t initial_queue_capacity,
                 QUILL_MAYBE_UNUSED size_t unbounded_queue_max_capacity, HugePagesPolicy huge_pages_policy)
-    : _queue_type(queue_type)
+    : _queue_type(queue_type), _huge_pages_policy(huge_pages_policy)
   {
     if (has_unbounded_queue_type())
     {
@@ -198,6 +198,12 @@ public:
   }
 
   /***/
+  QUILL_NODISCARD QueueType queue_type() const noexcept { return _queue_type; }
+
+  /***/
+  QUILL_NODISCARD HugePagesPolicy huge_pages_policy() const noexcept { return _huge_pages_policy; }
+
+  /***/
   QUILL_NODISCARD std::string_view thread_id() const noexcept { return _thread_id; }
 
   /***/
@@ -213,6 +219,19 @@ public:
 
   /***/
   QUILL_NODISCARD bool is_valid() const noexcept { return _valid.load(std::memory_order_acquire); }
+
+  /**
+   * Hands a pooled context, drained by the backend, to the calling thread
+   */
+  void reuse_for_current_thread()
+  {
+    _thread_id = std::to_string(get_thread_id());
+    _thread_name = get_thread_name();
+    _conditional_arg_size_cache.clear();
+    _last_event_larger_than_queue = false;
+    _seen_by_backend = false;
+    _valid.store(true, std::memory_order_relaxed);
+  }
 
   /***/
   void increment_failure_counter() noexcept
@@ -283,7 +302,9 @@ private:
   std::shared_ptr<BackendMdcState> _backend_mdc_state; /**< backend-owned MDC state. shared_ptr keeps the forward declaration lightweight */
   uint64_t _timestamp_ordering_grace_deadline{0}; /**< backend-owned deadline for the current queue head */
   size_t _marked_records_target{0}; /**< backend-owned, see BackendWorker::_mark_logged_records() */
+  bool _seen_by_backend{false}; /**< the backend listed it since its thread took it; written by both, ordered by the manager's lock */
   QueueType _queue_type;
+  HugePagesPolicy _huge_pages_policy;
   bool _last_event_larger_than_queue{false}; /**< frontend only, see drop_event_if_larger_than_queue() */
   std::atomic<bool> _valid{true}; /**< is this context valid, set by the frontend, read by the backend thread */
   alignas(QUILL_CACHE_LINE_ALIGNED) std::atomic<size_t> _failure_counter{0};
@@ -354,6 +375,87 @@ public:
     }
   }
 
+  /**
+   * Takes a pooled context for the calling thread's first log, or allocates one when none is pooled
+   */
+  QUILL_NODISCARD std::shared_ptr<ThreadContext> acquire_thread_context(FrontendOptionsValues const& frontend_options)
+  {
+    std::shared_ptr<ThreadContext> thread_context;
+    {
+      LockGuard const lock{_spinlock};
+      _pool_frontend_options = frontend_options;
+
+      for (size_t i = _pooled_thread_contexts.size(); i != 0; --i)
+      {
+        if (_has_queue_for(*_pooled_thread_contexts[i - 1], frontend_options))
+        {
+          thread_context = std::move(_pooled_thread_contexts[i - 1]);
+          _pooled_thread_contexts.erase(_pooled_thread_contexts.begin() + static_cast<std::ptrdiff_t>(i - 1));
+          break;
+        }
+      }
+    }
+
+    // The backend allocates the next thread's context ahead of time
+    _spare_thread_context_wanted.store(true, std::memory_order_relaxed);
+
+    if (thread_context)
+    {
+      thread_context->reuse_for_current_thread();
+      return thread_context;
+    }
+
+    return std::make_shared<ThreadContext>(
+      frontend_options.queue_type, frontend_options.initial_queue_capacity,
+      frontend_options.unbounded_queue_max_capacity, frontend_options.huge_pages_policy);
+  }
+
+  /**
+   * Keeps a context ready in the pool for the next new thread. Called by the backend thread.
+   */
+  void add_spare_thread_context(size_t max_pooled_thread_contexts)
+  {
+    if (!_spare_thread_context_wanted.load(std::memory_order_relaxed) ||
+        !_spare_thread_context_wanted.exchange(false, std::memory_order_relaxed))
+    {
+      return;
+    }
+
+    FrontendOptionsValues frontend_options{};
+    {
+      LockGuard const lock{_spinlock};
+      if ((max_pooled_thread_contexts == 0) || !_pooled_thread_contexts.empty())
+      {
+        return;
+      }
+
+      frontend_options = _pool_frontend_options;
+    }
+
+    // Built outside the lock: the queue is large and zero-filled on construction
+    auto thread_context = std::make_shared<ThreadContext>(
+      frontend_options.queue_type, frontend_options.initial_queue_capacity,
+      frontend_options.unbounded_queue_max_capacity, frontend_options.huge_pages_policy);
+
+    // Recycled contexts may have filled the pool meanwhile; the spare is then freed after the lock
+    LockGuard const lock{_spinlock};
+    if (_pooled_thread_contexts.size() < max_pooled_thread_contexts)
+    {
+      // Room for the whole pool, so that recycling a context never allocates
+      _pooled_thread_contexts.reserve(max_pooled_thread_contexts);
+      _pooled_thread_contexts.push_back(std::move(thread_context));
+    }
+  }
+
+  /**
+   * Number of contexts kept ready for new threads
+   */
+  QUILL_NODISCARD size_t pooled_thread_context_count() noexcept
+  {
+    LockGuard const lock{_spinlock};
+    return _pooled_thread_contexts.size();
+  }
+
   /***/
   void register_thread_context(std::shared_ptr<ThreadContext> const& thread_context)
   {
@@ -398,8 +500,11 @@ public:
     return false;
   }
 
-  /***/
-  void remove_shared_invalidated_thread_context(ThreadContext const* thread_context)
+  /**
+   * Moves a drained context of an exited thread into the pool, or frees it when the pool is full
+   */
+  void remove_shared_invalidated_thread_context(ThreadContext const* thread_context,
+                                                size_t max_pooled_thread_contexts = 0)
   {
     // Usually the last owner: destroy it after releasing the lock, because unmapping its queue and
     // transit buffer would otherwise stall threads registering their first log call.
@@ -453,16 +558,42 @@ public:
                  "_invalid_thread_context_count underflow in "
                  "ThreadContextManager::remove_shared_invalidated_thread_context()");
     _invalid_thread_context_count.fetch_sub(1, std::memory_order_relaxed);
+
+    if (_pooled_thread_contexts.size() < max_pooled_thread_contexts)
+    {
+      // The context is already removed, so a pool that cannot grow only means it is freed instead
+      QUILL_TRY
+      {
+        _pooled_thread_contexts.push_back(static_cast<std::shared_ptr<ThreadContext>&&>(removed_thread_context));
+      }
+#if !defined(QUILL_NO_EXCEPTIONS)
+      QUILL_CATCH_ALL() {}
+#endif
+    }
   }
 
 private:
+  /**
+   * Whether the context's queue is the one a thread with these options would make. Threads with
+   * different FrontendOptions can differ in the queue's type and in the pages that hold it
+   */
+  QUILL_NODISCARD static bool _has_queue_for(ThreadContext const& thread_context,
+                                             FrontendOptionsValues const& frontend_options) noexcept
+  {
+    return (thread_context.queue_type() == frontend_options.queue_type) &&
+      (thread_context.huge_pages_policy() == frontend_options.huge_pages_policy);
+  }
+
   ThreadContextManager() = default;
   ~ThreadContextManager() = default;
 
 private:
   std::vector<std::shared_ptr<ThreadContext>> _thread_contexts; /**< The registered contexts */
+  std::vector<std::shared_ptr<ThreadContext>> _pooled_thread_contexts; /**< For new threads */
+  FrontendOptionsValues _pool_frontend_options{}; /**< Last acquired context's options */
   Spinlock _spinlock; /**< Protect access when register contexts or removing contexts */
   std::atomic<bool> _new_thread_context_flag{false};
+  std::atomic<bool> _spare_thread_context_wanted{false};
   std::atomic<uint32_t> _invalid_thread_context_count{0};
 };
 

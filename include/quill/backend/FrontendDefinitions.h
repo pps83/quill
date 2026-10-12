@@ -32,9 +32,7 @@ class ScopedThreadContext
 public:
   /***/
   explicit ScopedThreadContext(FrontendOptionsValues const& frontend_options)
-    : _thread_context(std::make_shared<ThreadContext>(
-        frontend_options.queue_type, frontend_options.initial_queue_capacity,
-        frontend_options.unbounded_queue_max_capacity, frontend_options.huge_pages_policy)),
+    : _thread_context(ThreadContextManager::instance().acquire_thread_context(frontend_options)),
       _frontend_options(frontend_options)
   {
     // One thread context per thread: get_scoped_thread_context_impl() owns the only thread_local.
