@@ -154,9 +154,20 @@ public:
   /***/
   QUILL_EXPORT static inline SignalHandlerContext& instance() noexcept
   {
-    static SignalHandlerContext instance;
+    return *instance_ptr().load(std::memory_order_acquire);
+  }
+
+  /**
+   * Never destroyed at exit: a quill::GlobalState, if there is one, destroys it
+   */
+  QUILL_EXPORT static inline std::atomic<SignalHandlerContext*>& instance_ptr() noexcept
+  {
+    static std::atomic<SignalHandlerContext*> instance{new SignalHandlerContext()};
     return instance;
   }
+
+  /***/
+  static void destroy_instance() noexcept { delete instance_ptr().exchange(nullptr); }
 
   std::atomic<int32_t> signal_number{0};
   // The thread id of the thread running the handler, 0 when no thread runs it. A single word lets
