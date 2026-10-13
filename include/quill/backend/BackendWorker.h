@@ -1193,6 +1193,8 @@ private:
                    timestamp_type == TimestampType::WallClockNanoseconds,
                  "Clock returned an invalid TimestampType");
 
+    uint64_t const rdtsc_value = transit_event->timestamp;
+
     if (timestamp_type == TimestampType::TscTicks)
     {
       // If using the rdtsc clock, convert the value to nanoseconds since epoch.
@@ -1253,6 +1255,12 @@ private:
         head_deferred = true;
         return false;
       }
+    }
+
+    if (_options.raw_rdtsc_timestamps && (timestamp_type == TimestampType::TscTicks))
+    {
+      // The converted value only served the ordering check above
+      transit_event->timestamp = rdtsc_value;
     }
 
     if (transit_event->macro_metadata->event() == MacroMetadata::Event::DynamicMetric)
