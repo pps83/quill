@@ -26,11 +26,19 @@ TEST_CASE("backend_long_sleep_and_notify")
   // Start the backend thread. Sleep until notified: the maximum duration must not overflow the
   // wait deadline and turn sleeping into a busy spin.
   static std::atomic<uint64_t> poll_count{0};
+  static std::atomic<bool> backend_idle{false};
   BackendOptions backend_options;
   backend_options.sleep_duration = std::chrono::nanoseconds::max();
   backend_options.backend_worker_on_poll_begin = []()
   { poll_count.fetch_add(1, std::memory_order_relaxed); };
+  backend_options.backend_worker_on_poll_end = []() { backend_idle.store(true); };
   Backend::start(backend_options);
+
+  // Start returns before the backend thread runs: log only once it has gone to sleep
+  while (!backend_idle.load())
+  {
+    std::this_thread::yield();
+  }
 
   std::vector<std::thread> threads;
   for (size_t i = 0; i < number_of_threads; ++i)
