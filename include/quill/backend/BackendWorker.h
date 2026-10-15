@@ -236,6 +236,12 @@ public:
       QUILL_THROW(QuillError{"BackendOptions::sink_min_flush_interval must not be negative"});
     }
 
+    // Without it, the state a compact decoder keeps for a queue would never end
+    if (options.compact_decoder && !options.compact_queue_end)
+    {
+      QUILL_THROW(QuillError{"BackendOptions::compact_decoder needs compact_queue_end"});
+    }
+
     constexpr int64_t max_milliseconds_as_nanoseconds = (std::numeric_limits<int64_t>::max)() / 1'000'000ll;
     if (options.rdtsc_resync_interval.count() > max_milliseconds_as_nanoseconds)
     {
@@ -1099,6 +1105,12 @@ private:
 
     _cleanup_invalidated_thread_contexts();
 
+    // The queues that stay are read no more
+    for (ThreadContext* thread_context : _active_thread_contexts_cache)
+    {
+      _end_compact_queue(*thread_context);
+    }
+
     _draining_shutdown_diagnostics = false;
   }
 
@@ -1404,13 +1416,19 @@ private:
     // made GCC reload the middle words from the stack with one wider load, which stalls on store
     // forwarding.
     std::byte const* const header = read_pos;
-    read_pos += header_size;
+    uint64_t const metadata_word = _load_header_word(header, 1);
+
+    // A compact record sets the low bit of the metadata word; its decoder reads on from that word
+    bool const compact_record = (metadata_word & 1u) != 0;
+    read_pos += compact_record ? sizeof(uint64_t) : header_size;
 
     transit_event->timestamp = _load_header_word(header, 0);
-    transit_event->macro_metadata =
-      reinterpret_cast<MacroMetadata const*>(static_cast<uintptr_t>(_load_header_word(header, 1)));
-    transit_event->logger_base =
-      reinterpret_cast<LoggerBase*>(static_cast<uintptr_t>(_load_header_word(header, 2)));
+    transit_event->macro_metadata = compact_record
+      ? _options.compact_metadata
+      : reinterpret_cast<MacroMetadata const*>(static_cast<uintptr_t>(metadata_word));
+    transit_event->logger_base = compact_record
+      ? _options.compact_logger
+      : reinterpret_cast<LoggerBase*>(static_cast<uintptr_t>(_load_header_word(header, 2)));
 
     QUILL_ASSERT(transit_event->logger_base,
                  "transit_event->logger_base is nullptr after memcpy from queue");
@@ -1501,7 +1519,8 @@ private:
 
     if ((event != MacroMetadata::Event::Metric) && (event != MacroMetadata::Event::DynamicMetric))
     {
-      uintptr_t const decoder_bits = static_cast<uintptr_t>(_load_header_word(header, 3));
+      // A compact record has no decoder word: compact_decoder decodes it below
+      uintptr_t const decoder_bits = compact_record ? 0 : static_cast<uintptr_t>(_load_header_word(header, 3));
       FormatArgsDecoder format_args_decoder;
       std::memcpy(&format_args_decoder, &decoder_bits, sizeof(format_args_decoder));
 
@@ -1529,7 +1548,11 @@ private:
           // A log record, with or without runtime metadata, or a backtrace event, which is
           // formatted. Flush and logger removal events are not, and binary records are written
           // as they are
-          if (!_decode_args(format_args_decoder, read_pos))
+          if (compact_record)
+          {
+            _options.compact_decoder(read_pos, _format_args_store, *thread_context, transit_event->macro_metadata);
+          }
+          else if (!_decode_args(format_args_decoder, read_pos))
           {
             return true;
           }
@@ -2791,6 +2814,19 @@ private:
             // Lazy initialise the _transit_event_buffer for this thread_context
             thread_context->_transit_event_buffer =
               std::make_shared<TransitEventBuffer>(_options.transit_event_buffer_initial_capacity);
+
+            // The compact decoder reads the record before the one it decodes
+            if (_options.compact_decoder)
+            {
+              if (thread_context->has_unbounded_queue_type())
+              {
+                thread_context->get_spsc_queue_union().unbounded_spsc_queue.keep_last_record();
+              }
+              else if (thread_context->has_bounded_queue_type())
+              {
+                thread_context->get_spsc_queue_union().bounded_spsc_queue.keep_last_record();
+              }
+            }
           }
 
           // A batch in progress has not seen this thread yet; a recycled context keeps its transit buffer
@@ -2817,6 +2853,16 @@ private:
 #endif
 
       _thread_context_cache_refresh_pending = false;
+    }
+  }
+
+  /***/
+  void _end_compact_queue(ThreadContext& thread_context)
+  {
+    if (thread_context.compact_queue_state() != nullptr)
+    {
+      _options.compact_queue_end(thread_context);
+      thread_context.compact_queue_state() = nullptr;
     }
   }
 
@@ -2875,6 +2921,7 @@ private:
       // try to acquire the lock multiple times, but it should be fine as it is unlikely to have
       // that many to remove
       _check_failure_counter(*found_invalid_and_empty_thread_context);
+      _end_compact_queue(**found_invalid_and_empty_thread_context);
 
       // A pooled context starts its next thread without this thread's MDC and ordering state
       (*found_invalid_and_empty_thread_context)->_backend_mdc_state.reset();

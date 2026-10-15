@@ -113,6 +113,8 @@ public:
    */
   ~UnboundedSPSCQueue()
   {
+    delete _kept_node;
+
     // Get the current consumer node
     Node const* current_node = _consumer;
 
@@ -255,12 +257,40 @@ public:
   QUILL_ATTRIBUTE_HOT void finish_read(size_t nbytes) noexcept
   {
     _consumer->bounded_queue.finish_read(nbytes);
+
+    if (QUILL_UNLIKELY(_kept_node != nullptr))
+    {
+      // The record just read is the last one now, so the previous node's last record can go
+      delete _kept_node;
+      _kept_node = nullptr;
+    }
   }
 
   /**
    * Commit the read to indicate that the bytes are read and are now free to be reused
    */
   QUILL_ATTRIBUTE_HOT void commit_read() noexcept { _consumer->bounded_queue.commit_read(); }
+
+  /**
+   * Only meant to be called by the reader, before it reads: from then on the last record read
+   * stays in the queue until the next one is read, as BoundedSPSCQueue::keep_last_record() says,
+   * also when the next one is in a new node.
+   */
+  void keep_last_record() noexcept
+  {
+    _keep_last_record = true;
+    _consumer->bounded_queue.keep_last_record();
+  }
+
+  /**
+   * @note consumer only
+   * @return the last record read, or nullptr if none was read
+   */
+  QUILL_NODISCARD std::byte* last_record() const noexcept
+  {
+    std::byte* const record = _consumer->bounded_queue.last_record();
+    return ((record == nullptr) && (_kept_node != nullptr)) ? _kept_node->bounded_queue.last_record() : record;
+  }
 
   /**
    * Return the current buffer's capacity
@@ -398,12 +428,26 @@ private:
     // commit the previous reads before deleting the queue
     _consumer->bounded_queue.commit_read();
 
-    // switch to the new buffer, existing one is deleted
+    // switch to the new buffer, existing one is deleted, or kept while it holds the last record read
     auto const previous_capacity = _consumer->bounded_queue.capacity();
     _bytes_read_from_previous_nodes += _consumer->bounded_queue.bytes_read();
-    delete _consumer;
+
+    if (_keep_last_record && (_consumer->bounded_queue.last_record() != nullptr))
+    {
+      delete _kept_node;
+      _kept_node = _consumer;
+    }
+    else
+    {
+      delete _consumer;
+    }
 
     _consumer = next_node;
+
+    if (_keep_last_record)
+    {
+      _consumer->bounded_queue.keep_last_record();
+    }
     read_result.read_pos = _consumer->bounded_queue.prepare_read();
 
     // we switched to a new here, so we store the capacity info to return it
@@ -421,6 +465,8 @@ private:
   alignas(QUILL_CACHE_LINE_ALIGNED) Node* _producer{nullptr};
   alignas(QUILL_CACHE_LINE_ALIGNED) Node* _consumer{nullptr};
   size_t _bytes_read_from_previous_nodes{0}; /**< consumer only */
+  Node* _kept_node{nullptr}; /**< consumer only: a read node that holds the last record read */
+  bool _keep_last_record{false}; /**< consumer only */
 };
 
 #if defined(_WIN32) && defined(_MSC_VER) && !defined(__GNUC__)
