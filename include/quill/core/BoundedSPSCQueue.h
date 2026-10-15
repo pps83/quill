@@ -263,6 +263,7 @@ public:
 
   QUILL_ATTRIBUTE_HOT void finish_read(integer_type n) noexcept
   {
+    _last_record_pos = _reader_pos;
     _reader_pos += static_cast<integer_type>(align_queue_record_size(n));
   }
 
@@ -276,8 +277,25 @@ public:
     if ((static_cast<integer_type>(_reader_pos - _atomic_reader_pos.load(std::memory_order_relaxed)) >= _bytes_per_batch) ||
         (_writer_pos_cache == _reader_pos))
     {
-      _atomic_reader_pos.store(_reader_pos, std::memory_order_release);
+      _atomic_reader_pos.store(_keep_last_record ? _last_record_pos : _reader_pos, std::memory_order_release);
     }
+  }
+
+  /**
+   * Only meant to be called by the reader, before it reads: from then on the last record read
+   * stays in the queue, where the producer does not overwrite it, until the next one is read.
+   * The producer has that record's room less, so a record must be at most half the capacity to
+   * be sure to fit.
+   */
+  void keep_last_record() noexcept { _keep_last_record = true; }
+
+  /**
+   * Only meant to be called by the reader
+   * @return the last record read, or nullptr if none was read
+   */
+  QUILL_NODISCARD std::byte* last_record() const noexcept
+  {
+    return (_last_record_pos != _reader_pos) ? _storage + (_last_record_pos & _mask) : nullptr;
   }
 
   /**
@@ -460,7 +478,9 @@ private:
 
   alignas(QUILL_CACHE_LINE_ALIGNED) std::atomic<integer_type> _atomic_reader_pos{0};
   alignas(QUILL_CACHE_LINE_ALIGNED) integer_type _reader_pos{0};
+  integer_type _last_record_pos{0}; /**< where the last record read starts; _reader_pos if none */
   mutable integer_type _writer_pos_cache{0};
+  bool _keep_last_record{false};
 };
 
 using BoundedSPSCQueue = BoundedSPSCQueueImpl<size_t>;
