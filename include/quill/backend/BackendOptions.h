@@ -12,6 +12,7 @@
 #ifndef QUILL_MODULE
   #include <array>
   #include <chrono>
+  #include <cstddef>
   #include <cstdint>
   #include <cstdio>
   #include <functional>
@@ -27,8 +28,19 @@
 
 QUILL_BEGIN_NAMESPACE
 
+/** Forward Declarations **/
+QUILL_BEGIN_EXPORT
+
+class DynamicFormatArgStore;
+class MacroMetadata;
+
+QUILL_END_EXPORT
+
 namespace detail
 {
+class LoggerBase;
+class ThreadContext;
+
 inline void backend_options_default_error_notifier(std::string const& error_message)
 {
 #if !defined(__MINGW32__)
@@ -332,6 +344,26 @@ struct BackendOptions
    * Events are ordered by the raw value, so all Loggers should then use ClockSourceType::Tsc.
    */
   bool raw_rdtsc_timestamps = false;
+
+  /**
+   * Compact records, which an application writes straight into a thread's queue: the timestamp,
+   * then a word with its low bit set where a regular record has its MacroMetadata pointer.
+   *
+   * compact_decoder reads on from the tagged word, stores the arguments and advances past the
+   * record; compact_metadata formats it and compact_logger writes it. It is given the context
+   * whose queue holds the record, and it may replace the metadata, so that a sink can tell that
+   * record apart.
+   *
+   * With a compact decoder, each queue keeps the last record read until the next one is read, so
+   * that the decoder can read it again. It keeps what it needs for that in the context's
+   * compact_queue_state(); compact_queue_end is called with each context whose state is set,
+   * when the context is removed and when the backend stops, after its last record is written.
+   */
+  void (*compact_decoder)(std::byte*& data, DynamicFormatArgStore& args_store, detail::ThreadContext& thread_context,
+                          MacroMetadata const*& metadata) = nullptr;
+  void (*compact_queue_end)(detail::ThreadContext& thread_context) = nullptr;
+  MacroMetadata const* compact_metadata = nullptr;
+  detail::LoggerBase* compact_logger = nullptr;
 
   /**
    * This option specifies the minimum time interval (in milliseconds) before the backend thread

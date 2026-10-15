@@ -92,6 +92,29 @@ TEST_CASE("validate_options_rejects_negative_durations")
 #endif
 }
 
+#if !defined(QUILL_NO_EXCEPTIONS)
+static void no_compact_decoder(std::byte*&, quill::DynamicFormatArgStore&, quill::detail::ThreadContext&,
+                               quill::MacroMetadata const*&)
+{
+}
+
+static void no_compact_queue_end(quill::detail::ThreadContext&) {}
+#endif
+
+TEST_CASE("validate_options_rejects_a_compact_decoder_without_compact_queue_end")
+{
+#if defined(QUILL_NO_EXCEPTIONS)
+  return;
+#else
+  quill::BackendOptions options;
+  options.compact_decoder = no_compact_decoder;
+  REQUIRE_THROWS_AS(BackendWorker::validate_options(options), quill::QuillError);
+
+  options.compact_queue_end = no_compact_queue_end;
+  REQUIRE_NOTHROW(BackendWorker::validate_options(options));
+#endif
+}
+
 TEST_CASE("version_macros_match_version_constants")
 {
   static_assert(QUILL_VERSION == (QUILL_VERSION_MAJOR * 10000 + QUILL_VERSION_MINOR * 100 + QUILL_VERSION_PATCH));
