@@ -1100,13 +1100,19 @@ private:
     // made GCC reload the middle words from the stack with one wider load, which stalls on store
     // forwarding.
     std::byte const* const header = read_pos;
-    read_pos += header_size;
+    uint64_t const metadata_word = _load_header_word(header, 1);
+
+    // A compact record sets the low bit of the metadata word; its decoder reads on from that word
+    bool const compact_record = (metadata_word & 1u) != 0;
+    read_pos += compact_record ? sizeof(uint64_t) : header_size;
 
     transit_event->timestamp = _load_header_word(header, 0);
-    transit_event->macro_metadata =
-      reinterpret_cast<MacroMetadata const*>(static_cast<uintptr_t>(_load_header_word(header, 1)));
-    transit_event->logger_base =
-      reinterpret_cast<LoggerBase*>(static_cast<uintptr_t>(_load_header_word(header, 2)));
+    transit_event->macro_metadata = compact_record
+      ? _options.compact_metadata
+      : reinterpret_cast<MacroMetadata const*>(static_cast<uintptr_t>(metadata_word));
+    transit_event->logger_base = compact_record
+      ? _options.compact_logger
+      : reinterpret_cast<LoggerBase*>(static_cast<uintptr_t>(_load_header_word(header, 2)));
 
     QUILL_ASSERT(transit_event->logger_base,
                  "transit_event->logger_base is nullptr after memcpy from queue");
@@ -1258,7 +1264,8 @@ private:
 
     if (transit_event->macro_metadata->event() != MacroMetadata::Event::Metric)
     {
-      uintptr_t const decoder_bits = static_cast<uintptr_t>(_load_header_word(header, 3));
+      uintptr_t const decoder_bits = compact_record ? reinterpret_cast<uintptr_t>(_options.compact_decoder)
+                                                    : static_cast<uintptr_t>(_load_header_word(header, 3));
       FormatArgsDecoder format_args_decoder;
       std::memcpy(&format_args_decoder, &decoder_bits, sizeof(format_args_decoder));
 
