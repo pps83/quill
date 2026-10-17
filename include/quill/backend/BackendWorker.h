@@ -390,6 +390,12 @@ inline void block_signals(std::vector<int> const& signals) noexcept
 }
 #endif
 
+/***/
+inline bool ThreadContext::has_transit_events() const noexcept
+{
+  return _transit_event_buffer && !_transit_event_buffer->empty();
+}
+
 #if defined(_WIN32) && defined(_MSC_VER) && !defined(__GNUC__)
   #pragma warning(push)
   #pragma warning(disable : 4324)
