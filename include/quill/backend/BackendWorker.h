@@ -1122,6 +1122,9 @@ private:
       {
         _process_transit_events_batch(cached_transit_events_count, true);
       }
+
+      // An exited thread's drained context is reclaimed while other threads keep the backend busy
+      _cleanup_invalidated_thread_contexts();
     }
 
     if (idle)
