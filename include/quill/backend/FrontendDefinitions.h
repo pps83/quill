@@ -99,8 +99,9 @@ QUILL_NODISCARD QUILL_EXPORT QUILL_ATTRIBUTE_USED QUILL_MODULE_INLINE ThreadCont
 {
   thread_local ScopedThreadContext scoped_thread_context{frontend_options};
 
-  // Every logger a thread uses writes to its one queue, created with the options of the first use
-  bool const same_frontend_options = scoped_thread_context.frontend_options() == frontend_options;
+  // Every logger a thread uses writes to its one queue, created with the options of the first use,
+  // or sized by the thread itself
+  bool const same_frontend_options = scoped_thread_context.frontend_options().can_share_queues_with(frontend_options);
 
   if (QUILL_UNLIKELY(!same_frontend_options))
   {

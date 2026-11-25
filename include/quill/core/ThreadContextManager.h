@@ -354,6 +354,18 @@ struct FrontendOptionsValues
       (check_runtime_log_level == other.check_runtime_log_level);
   }
 
+  /**
+   * Whether a logger with these options can write to a queue made with the other ones. The
+   * capacities only size a thread's queue when it is made, so they may differ from the logger's.
+   */
+  QUILL_NODISCARD bool can_share_queues_with(FrontendOptionsValues const& other) const noexcept
+  {
+    return (blocking_queue_retry_interval_ns == other.blocking_queue_retry_interval_ns) &&
+      (queue_type == other.queue_type) && (huge_pages_policy == other.huge_pages_policy) &&
+      (enable_immediate_flush == other.enable_immediate_flush) &&
+      (check_runtime_log_level == other.check_runtime_log_level);
+  }
+
   size_t initial_queue_capacity;
   size_t unbounded_queue_max_capacity;
   uint32_t blocking_queue_retry_interval_ns;
