@@ -344,6 +344,17 @@ struct FrontendOptionsValues
       (enable_immediate_flush == other.enable_immediate_flush);
   }
 
+  /**
+   * Whether a logger with these options can write to a queue made with the other ones. The
+   * capacities only size a thread's queue when it is made, so they may differ from thread to thread.
+   */
+  QUILL_NODISCARD bool can_share_queues_with(FrontendOptionsValues const& other) const noexcept
+  {
+    return (blocking_queue_retry_interval_ns == other.blocking_queue_retry_interval_ns) &&
+      (queue_type == other.queue_type) && (huge_pages_policy == other.huge_pages_policy) &&
+      (enable_immediate_flush == other.enable_immediate_flush);
+  }
+
   size_t initial_queue_capacity;
   size_t unbounded_queue_max_capacity;
   uint32_t blocking_queue_retry_interval_ns;
@@ -614,14 +625,16 @@ public:
    * Matching and claiming happen in one step so two threads cannot select different options.
    * The first claim stands even if the queue or logger it was made for then fails to be created:
    * mixing FrontendOptions is unsupported, so this only rejects a later, different choice.
+   * @param for_queue the options a thread's queue is made with, whose capacities may differ
    * @return false if `frontend_options` differ from the FrontendOptions already in use
    */
-  QUILL_NODISCARD bool claim_frontend_options(FrontendOptionsValues const& frontend_options) noexcept
+  QUILL_NODISCARD bool claim_frontend_options(FrontendOptionsValues const& frontend_options,
+                                              bool for_queue = false) noexcept
   {
     // The options never change once claimed, so every later check reads them without the lock
     if (QUILL_LIKELY(_frontend_options_set.load(std::memory_order_acquire)))
     {
-      return _frontend_options == frontend_options;
+      return _matches_frontend_options(frontend_options, for_queue);
     }
 
     LockGuard const lock{_spinlock};
@@ -633,10 +646,17 @@ public:
       return true;
     }
 
-    return _frontend_options == frontend_options;
+    return _matches_frontend_options(frontend_options, for_queue);
   }
 
 private:
+  /***/
+  QUILL_NODISCARD bool _matches_frontend_options(FrontendOptionsValues const& frontend_options, bool for_queue) const noexcept
+  {
+    return for_queue ? _frontend_options.can_share_queues_with(frontend_options)
+                     : (_frontend_options == frontend_options);
+  }
+
   /**
    * True when an unbounded queue grew past the capacity new threads start with
    */
@@ -664,11 +684,12 @@ private:
 
 /**
  * Every user of a thread's queue reads it as the queue type of its own FrontendOptions.
+ * @param for_queue the options a thread's queue is made with, whose capacities may differ
  * @throws QuillError if `frontend_options` differ from the ones the application already uses
  */
-inline void check_frontend_options(FrontendOptionsValues const& frontend_options)
+inline void check_frontend_options(FrontendOptionsValues const& frontend_options, bool for_queue = false)
 {
-  if (QUILL_UNLIKELY(!ThreadContextManager::instance().claim_frontend_options(frontend_options)))
+  if (QUILL_UNLIKELY(!ThreadContextManager::instance().claim_frontend_options(frontend_options, for_queue)))
   {
     QUILL_THROW(
       QuillError{"FrontendOptions differ from the ones used by the rest of the application. "
