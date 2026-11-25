@@ -76,7 +76,7 @@ private:
   /** @throws QuillError if `frontend_options` differ from the ones the application already uses */
   static std::shared_ptr<ThreadContext> _create_thread_context(FrontendOptionsValues const& frontend_options)
   {
-    check_frontend_options(frontend_options);
+    check_frontend_options(frontend_options, true);
 
     return ThreadContextManager::instance().acquire_thread_context(frontend_options);
   }
