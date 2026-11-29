@@ -75,6 +75,41 @@ TEST_CASE("unbounded_queue_shrink")
   REQUIRE_EQ(buffer.bytes_read(), 5 * CHUNK);
 }
 
+TEST_CASE("unbounded_queue_keeps_the_last_record_read_in_its_node")
+{
+  UnboundedSPSCQueue buffer{1024, quill::FrontendOptions::unbounded_queue_max_capacity};
+  buffer.keep_last_record();
+
+  std::byte* first = buffer.prepare_write(512);
+  REQUIRE(first);
+  std::memset(first, 1, 512);
+  buffer.finish_write(512);
+  buffer.commit_write();
+
+  REQUIRE_EQ(buffer.prepare_read().read_pos, first);
+  buffer.finish_read(512);
+  buffer.commit_read();
+
+  // The first node has only 512 bytes free, as it keeps the record read: the next record starts a new node
+  std::byte* second = buffer.prepare_write(1024);
+  REQUIRE(second);
+  REQUIRE_EQ(buffer.producer_capacity(), 2048);
+  buffer.finish_write(1024);
+  buffer.commit_write();
+
+  UnboundedSPSCQueue::ReadResult const res = buffer.prepare_read();
+  REQUIRE_EQ(res.read_pos, second);
+  REQUIRE(res.allocation);
+
+  // The first node stays while its record is the last one read
+  REQUIRE_EQ(buffer.last_record(), first);
+  REQUIRE_EQ(std::to_integer<int>(first[511]), 1);
+
+  buffer.finish_read(1024);
+  buffer.commit_read();
+  REQUIRE_EQ(buffer.last_record(), second);
+}
+
 TEST_CASE("unbounded_queue_allocation_within_limit")
 {
   UnboundedSPSCQueue buffer{1024, std::numeric_limits<uint32_t>::max()};
