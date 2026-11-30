@@ -17,7 +17,17 @@
 #endif
 
 #if defined(_WIN32)
-  #include <malloc.h>
+// Avoid <windows.h>, as ThreadPrimitives.h does. The size is a SIZE_T, unsigned long in 32-bit Windows
+extern "C"
+{
+  #if defined(_WIN64)
+  __declspec(dllimport) void* __stdcall VirtualAlloc(void*, unsigned long long, unsigned long, unsigned long);
+  __declspec(dllimport) int __stdcall VirtualFree(void*, unsigned long long, unsigned long);
+  #else
+  __declspec(dllimport) void* __stdcall VirtualAlloc(void*, unsigned long, unsigned long, unsigned long);
+  __declspec(dllimport) int __stdcall VirtualFree(void*, unsigned long, unsigned long);
+  #endif
+}
 #else
   #include <sys/mman.h>
 #endif
@@ -433,6 +443,9 @@ private:
   /**
    * Allocates the queue storage without throwing. mmap returns page-aligned memory, which
    * satisfies QUILL_CACHE_LINE_ALIGNED, so the mapping is used directly at its exact size.
+   * On Windows the pages come from VirtualAlloc, not from the heap: the heap holds its lock while
+   * it allocates a block this large, so threads that make their queues at the same time would
+   * wait for each other.
    * @param size the bytes of both mirrored halves of the queue
    * @param mapped_size set to the length to release with _free_storage()
    * @return the storage, or nullptr with errno set on failure
@@ -443,7 +456,16 @@ private:
     mapped_size = size;
 
 #if defined(_WIN32)
-    return static_cast<std::byte*>(_aligned_malloc(size, QUILL_CACHE_LINE_ALIGNED));
+    constexpr unsigned long mem_commit_and_reserve{0x3000}; // MEM_COMMIT | MEM_RESERVE
+    constexpr unsigned long page_readwrite{0x04};           // PAGE_READWRITE
+    void* const mem = ::VirtualAlloc(nullptr, size, mem_commit_and_reserve, page_readwrite);
+
+    if (!mem)
+    {
+      errno = ENOMEM;
+    }
+
+    return static_cast<std::byte*>(mem);
 #else
     int const flags = MAP_PRIVATE | MAP_ANONYMOUS;
 
@@ -502,7 +524,8 @@ private:
     }
 
 #if defined(_WIN32)
-    _aligned_free(storage);
+    constexpr unsigned long mem_release{0x8000}; // MEM_RELEASE, which takes a size of 0
+    ::VirtualFree(storage, 0, mem_release);
 #else
     ::munmap(storage, mapped_size);
 #endif
