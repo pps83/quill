@@ -1443,7 +1443,11 @@ private:
 
     uint64_t const rdtsc_value = transit_event->timestamp;
 
-    if (timestamp_type == TimestampType::TscTicks)
+    // A kept raw timestamp needs the clock, whose calibration sleeps 10 ms, only for the grace period
+    bool const raw_without_grace_period =
+      _options.raw_rdtsc_timestamps && (ts_now == (std::numeric_limits<uint64_t>::max)());
+
+    if ((timestamp_type == TimestampType::TscTicks) && !raw_without_grace_period)
     {
       // If using the rdtsc clock, convert the value to nanoseconds since epoch.
       // This conversion ensures that every transit inserted in the buffer below has a timestamp in
