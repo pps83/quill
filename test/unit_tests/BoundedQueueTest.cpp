@@ -14,6 +14,13 @@
 #if defined(__linux__)
   #include <sys/mman.h>
   #include <unistd.h>
+#elif defined(_WIN32)
+  #define PSAPI_VERSION 2
+  #if !defined(NOMINMAX)
+    #define NOMINMAX
+  #endif
+  #include <windows.h>
+  #include <psapi.h>
 #endif
 
 #if defined(_WIN32) && defined(_MSC_VER) && !defined(__GNUC__)
@@ -343,6 +350,40 @@ TEST_CASE("bounded_queue_prefaults_the_start_of_its_scratch_space")
   resident = 0;
   REQUIRE_EQ(::mincore(storage + capacity, static_cast<size_t>(page_size), &resident), 0);
   REQUIRE_EQ(resident & 1u, 1u);
+#endif
+}
+
+TEST_CASE("bounded_queue_without_prefault_faults_in_only_the_pages_written")
+{
+  // Large enough that the Windows heap gives new pages, not a block an earlier test freed
+  constexpr size_t capacity{1024u * 1024u};
+  BoundedSPSCQueue buffer{capacity, quill::HugePagesPolicy::Never, BoundedSPSCQueue::default_reader_store_percent, false};
+
+  std::byte* const storage = buffer.prepare_write(8u);
+  REQUIRE(storage);
+  std::memset(storage, 1, 8u);
+  buffer.finish_write(8u);
+  buffer.commit_write();
+
+  std::byte* const read = buffer.prepare_read();
+  REQUIRE_EQ(read, storage);
+  REQUIRE_EQ(std::to_integer<int>(read[7]), 1);
+  buffer.finish_read(8u);
+  buffer.commit_read();
+
+  // The last page of the logical queue region was never written
+#if defined(__linux__)
+  long const page_size = ::sysconf(_SC_PAGESIZE);
+  REQUIRE_GT(page_size, 0);
+  unsigned char resident{1};
+  REQUIRE_EQ(
+    ::mincore(storage + capacity - static_cast<size_t>(page_size), static_cast<size_t>(page_size), &resident), 0);
+  REQUIRE_EQ(resident & 1u, 0u);
+#elif defined(_WIN32)
+  PSAPI_WORKING_SET_EX_INFORMATION info{};
+  info.VirtualAddress = storage + capacity - 4096u;
+  REQUIRE(::QueryWorkingSetEx(::GetCurrentProcess(), &info, sizeof(info)));
+  REQUIRE_EQ(info.VirtualAttributes.Valid, 0u);
 #endif
 }
 
