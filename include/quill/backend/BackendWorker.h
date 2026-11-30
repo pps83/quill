@@ -2762,6 +2762,16 @@ private:
               }
             }
 
+            // The pages that a queue made without prefault has not written yet
+            if (thread_context->has_unbounded_queue_type())
+            {
+              thread_context->get_spsc_queue_union().unbounded_spsc_queue.prefault_with(fault_pages_in);
+            }
+            else if (thread_context->has_bounded_queue_type())
+            {
+              thread_context->get_spsc_queue_union().bounded_spsc_queue.prefault_with(fault_pages_in);
+            }
+
             // A batch in progress has not seen this thread yet
             _new_thread_contexts.push_back(thread_context);
           }

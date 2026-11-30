@@ -1,6 +1,7 @@
 #include "doctest/doctest.h"
 #include "misc/DocTestExtensions.h"
 
+#include "quill/backend/BackendUtilities.h"
 #include "quill/core/BoundedSPSCQueue.h"
 #include "quill/core/QuillError.h"
 
@@ -368,6 +369,56 @@ TEST_CASE("bounded_queue_without_prefault_faults_in_only_the_pages_written")
   REQUIRE(::QueryWorkingSetEx(::GetCurrentProcess(), &info, sizeof(info)));
   REQUIRE_EQ(info.VirtualAttributes.Valid, 0u);
 #endif
+}
+
+#if defined(__linux__) || defined(_WIN32)
+static bool page_is_resident(std::byte* page)
+{
+  #if defined(__linux__)
+  unsigned char resident{0};
+  REQUIRE_EQ(::mincore(page, 1u, &resident), 0);
+  return (resident & 1u) != 0;
+  #else
+  PSAPI_WORKING_SET_EX_INFORMATION info{};
+  info.VirtualAddress = page;
+  REQUIRE(::QueryWorkingSetEx(::GetCurrentProcess(), &info, sizeof(info)));
+  return info.VirtualAttributes.Valid != 0;
+  #endif
+}
+#endif
+
+TEST_CASE("bounded_queue_without_prefault_has_its_pages_faulted_in_by_the_reader")
+{
+  // Large enough that the Windows heap gives new pages, not a block an earlier test freed
+  constexpr size_t capacity{1024u * 1024u};
+  BoundedSPSCQueue buffer{capacity, quill::HugePagesPolicy::Never, BoundedSPSCQueue::default_reader_store_percent, false};
+
+  std::byte* const storage = buffer.prepare_write(8u);
+  REQUIRE(storage);
+  std::memset(storage, 1, 8u);
+  buffer.finish_write(8u);
+  buffer.commit_write();
+
+  buffer.prefault_with(fault_pages_in);
+
+  // The record the producer wrote is as it was
+  for (size_t i = 0; i < 8u; ++i)
+  {
+    REQUIRE_EQ(std::to_integer<int>(storage[i]), 1);
+  }
+
+#if defined(__linux__) || defined(_WIN32)
+  // The last page of the logical queue region, and the first page of the scratch space
+  REQUIRE(page_is_resident(storage + capacity - 4096u));
+  REQUIRE(page_is_resident(storage + capacity));
+#endif
+
+  // Once only, and never for a queue the constructor pre-faulted
+  size_t calls{0};
+  buffer.prefault_with([&calls](void*, size_t) { ++calls; });
+  BoundedSPSCQueue prefaulted{64u * 1024u};
+  prefaulted.prefault_with([&calls](void*, size_t) { ++calls; });
+  REQUIRE_EQ(calls, 0u);
 }
 
 TEST_SUITE_END();
