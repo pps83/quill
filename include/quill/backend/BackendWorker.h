@@ -292,10 +292,11 @@ public:
   }
 
   /**
-   * Starts the backend worker thread without waiting for it to run
+   * Starts the backend worker thread without waiting for it to run. With on_current_thread it
+   * makes no thread: run_on_current_thread() then runs the backend on the thread that calls it.
    * @throws std::runtime_error, std::system_error on failures
    */
-  QUILL_ATTRIBUTE_COLD void run(BackendOptions const& options)
+  QUILL_ATTRIBUTE_COLD void run(BackendOptions const& options, bool on_current_thread = false)
   {
     _ensure_linker_retains_symbols();
 
@@ -410,6 +411,14 @@ public:
     // Set before the thread exists, so a stop() that comes before the thread runs still ends it
     _is_worker_running.store(true);
 
+    if (on_current_thread)
+    {
+      _backend_worker_lock = std::move(backend_worker_lock);
+      _runs_on_current_thread = true;
+      _current_thread_main = std::move(worker_main);
+      return;
+    }
+
     // start() returns before the thread runs, and a flush_log() right after it must wait for the thread
     LoggerBase::set_backend_running(true);
 
@@ -433,6 +442,16 @@ public:
   }
 
   /**
+   * Runs the backend that run() prepared with on_current_thread, on the calling thread, until
+   * stop() is called from another thread; returns once the backend exited
+   */
+  QUILL_ATTRIBUTE_COLD void run_on_current_thread()
+  {
+    std::function<void()> const worker_main = std::move(_current_thread_main);
+    worker_main();
+  }
+
+  /**
    * Stops the backend worker thread
    */
   QUILL_ATTRIBUTE_COLD void stop() noexcept
@@ -451,6 +470,15 @@ public:
     if (_worker_thread.joinable())
     {
       _worker_thread.join();
+    }
+    else if (_runs_on_current_thread)
+    {
+      // The application's thread runs the backend, and may not have started it yet
+      while (!_has_worker_thread_exited.load())
+      {
+        std::this_thread::yield();
+      }
+      _runs_on_current_thread = false;
     }
 
     if (!_has_worker_thread_exited.load())
@@ -3753,6 +3781,8 @@ private:
     0}; /**< LoggerManager::loggers_generation() of _active_sinks_cache, 0 before it is built */
   uint64_t _advised_grace_period_us{0}; /**< Grace period of the last out-of-order notification */
   std::thread _worker_thread;
+  std::function<void()> _current_thread_main; /** what run_on_current_thread() runs, from run() until it runs */
+  bool _runs_on_current_thread{false};        /** set by run() with on_current_thread, until stop() ended it */
 
   DynamicFormatArgStore _format_args_store; /** Format args tmp storage as member to avoid reallocation */
   LogRecord _log_record; /** The record passed to the sinks, refilled for each log statement */
