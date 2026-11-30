@@ -53,6 +53,10 @@
   #include <unistd.h>
 #endif
 
+#if defined(__linux__)
+  #include <sys/mman.h>
+#endif
+
 #if defined(_MSC_VER) && !defined(__clang__) && (defined(_M_X64) || defined(_M_IX86))
   #include <intrin.h>
 #endif
@@ -327,6 +331,35 @@ QUILL_ATTRIBUTE_COLD inline void set_thread_name(char const* name)
                                        " error: " + std::strerror(res)}});
   }
   #endif
+#endif
+}
+
+/**
+ * Faults the pages of a memory block in through the operating system, without writing to the
+ * block, which another thread may be writing to. Where the system cannot do it, the pages fault
+ * in as they are written.
+ */
+QUILL_ATTRIBUTE_COLD inline void fault_pages_in(QUILL_MAYBE_UNUSED void* address,
+                                                QUILL_MAYBE_UNUSED size_t size) noexcept
+{
+#if defined(_WIN32) && !defined(__CYGWIN__)
+  // A locked page stays in the working set once unlocked; a process may lock few pages at a time
+  constexpr size_t chunk_size{64u * 1024u};
+
+  for (size_t offset = 0; offset < size; offset += chunk_size)
+  {
+    void* const chunk = static_cast<char*>(address) + offset;
+    size_t const chunk_length = ((size - offset) < chunk_size) ? (size - offset) : chunk_size;
+
+    if (::VirtualLock(chunk, chunk_length))
+    {
+      ::VirtualUnlock(chunk, chunk_length);
+    }
+  }
+#elif defined(__linux__)
+  // MADV_POPULATE_WRITE, which Linux has since 5.14 and older libc headers lack
+  constexpr int madv_populate_write{23};
+  (void)::madvise(address, size, madv_populate_write);
 #endif
 }
 
