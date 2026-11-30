@@ -315,9 +315,16 @@ public:
     }
 
     auto worker_main =
-      [this, options]()
+      [this, options = options]() mutable
       {
-        QUILL_TRY { _init(options); }
+        QUILL_TRY
+        {
+          if (options.backend_worker_on_start)
+          {
+            options.backend_worker_on_start(options);
+          }
+          _init(options);
+        }
 #if !defined(QUILL_NO_EXCEPTIONS)
         QUILL_CATCH(std::exception const& e)
         {
@@ -544,6 +551,7 @@ private:
     _options.error_notifier = nullptr;
     _options.backend_worker_on_poll_begin = nullptr;
     _options.backend_worker_on_poll_end = nullptr;
+    _options.backend_worker_on_start = nullptr;
     _options.check_printable_char = nullptr;
   }
 
