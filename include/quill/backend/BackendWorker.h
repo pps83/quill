@@ -316,11 +316,21 @@ public:
     }
 
     auto worker_main =
-      [this, options]()
+      [this, options = options]() mutable
       {
         // Initialization can invoke callbacks before the worker is published as running.
         LoggerBase::set_current_thread_is_backend_thread(true);
-        QUILL_TRY { _init(options); }
+        QUILL_TRY
+        {
+          // Before the hook: a flush it asks for would otherwise wait for this very thread
+          _worker_thread_id.store(get_thread_id());
+
+          if (options.backend_worker_on_start)
+          {
+            options.backend_worker_on_start(options);
+          }
+          _init(options);
+        }
 #if !defined(QUILL_NO_EXCEPTIONS)
         QUILL_CATCH(std::exception const& e)
         {
@@ -553,6 +563,7 @@ private:
     _options.error_notifier = nullptr;
     _options.backend_worker_on_poll_begin = nullptr;
     _options.backend_worker_on_poll_end = nullptr;
+    _options.backend_worker_on_start = nullptr;
     _options.check_printable_char = nullptr;
   }
 
