@@ -677,7 +677,13 @@ private:
        next_power_of_two(_pool_frontend_options.initial_queue_capacity));
   }
 
-  ThreadContextManager() = default;
+  ThreadContextManager()
+  {
+    // A list that grows allocates under the lock, which the threads registering then wait for
+    constexpr size_t initial_thread_contexts_capacity{64};
+    _thread_contexts.reserve(initial_thread_contexts_capacity);
+  }
+
   ~ThreadContextManager() = default;
 
 private:
