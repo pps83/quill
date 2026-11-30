@@ -221,15 +221,9 @@ public:
       return;
     }
 
-    // Pre-fault the logical queue region. The queue never reads bytes it has not written, so this
-    // only moves page faults out of the logging path. The second half is scratch space for
-    // records that cross the ring boundary. The storage is page aligned, so that half starts on
-    // a page of its own: its start is pre-faulted as well, or the first record that crosses the
-    // boundary would fault that page in.
-    constexpr size_t scratch_prefault_size{4096};
-    size_t const logical_size = static_cast<size_t>(_capacity);
-    size_t const scratch_size = (logical_size < scratch_prefault_size) ? logical_size : scratch_prefault_size;
-    std::memset(_storage, 0, logical_size + scratch_size);
+    // The queue never reads bytes it has not written, so this only moves the page faults
+    std::memset(_storage, 0, _prefault_size());
+    _prefaulted = true;
   }
 
   /**
@@ -346,6 +340,24 @@ public:
   QUILL_NODISCARD std::byte* last_record() const noexcept
   {
     return (_last_record_pos != _reader_pos) ? _storage + (_last_record_pos & _mask) : nullptr;
+  }
+
+  /**
+   * Only meant to be called by the reader. For a queue made without prefault it calls
+   * `fault_pages_in(address, size)` once, with the part of the storage that the constructor
+   * would have pre-faulted, so that the reader faults its pages in ahead of the producer. The
+   * producer may be writing there: the callback must not write to it.
+   */
+  template <typename TFaultPagesIn>
+  void prefault_with(TFaultPagesIn fault_pages_in)
+  {
+    if (_prefaulted || !has_storage())
+    {
+      return;
+    }
+
+    _prefaulted = true;
+    fault_pages_in(static_cast<void*>(_storage), _prefault_size());
   }
 
   /**
@@ -511,6 +523,20 @@ private:
 #endif
   }
 
+  /**
+   * The part of the storage that is written to: the logical queue region and the start of the
+   * second half, which is scratch space for records that cross the ring boundary. The storage is
+   * page aligned, so that half starts on a page of its own, which the first record that crosses
+   * the boundary would otherwise fault in.
+   */
+  QUILL_NODISCARD size_t _prefault_size() const noexcept
+  {
+    constexpr size_t scratch_prefault_size{4096};
+    size_t const logical_size = static_cast<size_t>(_capacity);
+    size_t const scratch_size = (logical_size < scratch_prefault_size) ? logical_size : scratch_prefault_size;
+    return logical_size + scratch_size;
+  }
+
   /** Releases storage from _allocate_storage() */
   static void _free_storage(std::byte* storage, QUILL_MAYBE_UNUSED size_t mapped_size) noexcept
   {
@@ -542,6 +568,7 @@ private:
   integer_type _last_record_pos{0}; /**< where the last record read starts; _reader_pos if none */
   mutable integer_type _writer_pos_cache{0};
   bool _keep_last_record{false};
+  bool _prefaulted{false}; /**< set by the constructor that pre-faults, else by the reader, see prefault_with() */
 };
 
 using BoundedSPSCQueue = BoundedSPSCQueueImpl<size_t>;
