@@ -322,6 +322,16 @@ struct BackendOptions
   std::function<void()> backend_worker_on_poll_end = {};
 
   /**
+   * Optional hook executed once by the backend worker thread as it starts, before it reads any
+   * other option. It may change the options it is given, for example to set compact_logger to a
+   * logger it creates, which moves that work off the thread that calls Backend::start.
+   * Backend::start does not wait for it, and ManualBackendWorker::init does not call it. An
+   * exception thrown is handled as a failure of the backend's initialization: it is forwarded to
+   * error_notifier and the program terminates.
+   */
+  std::function<void(BackendOptions&)> backend_worker_on_start = {};
+
+  /**
    * Applies to ClockSource::tsc() and user clocks returning TimestampType::TscTicks.
    * Clocks returning epoch nanoseconds do not use this option.
    *
