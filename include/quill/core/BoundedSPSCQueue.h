@@ -197,18 +197,28 @@ public:
     integer_type reader_pos_cache_plus_capacity{0};
   };
 
+  static constexpr integer_type default_reader_store_percent{5};
+
   /**
+   * @param prefault false leaves each page of the storage to fault in when it is first written,
+   * which makes the construction much faster
    * @throws QuillError if the capacity is too large or the storage cannot be allocated
    */
   QUILL_ATTRIBUTE_HOT explicit BoundedSPSCQueueImpl(integer_type capacity,
                                                     HugePagesPolicy huge_pages_policy = HugePagesPolicy::Never,
-                                                    integer_type reader_store_percent = 5)
+                                                    integer_type reader_store_percent = default_reader_store_percent,
+                                                    bool prefault = true)
     : BoundedSPSCQueueImpl(std::nothrow, _validate_capacity(capacity), huge_pages_policy, reader_store_percent)
   {
     if (QUILL_UNLIKELY(!has_storage()))
     {
       int const error = errno;
       QUILL_THROW(QuillError{std::string{"Failed to allocate the queue storage. errno: "} + std::to_string(error)});
+    }
+
+    if (!prefault)
+    {
+      return;
     }
 
     // Pre-fault the logical queue region. The queue never reads bytes it has not written, so this
@@ -229,7 +239,7 @@ public:
    * which would stall that log call for a time proportional to the capacity.
    */
   BoundedSPSCQueueImpl(std::nothrow_t, integer_type capacity, HugePagesPolicy huge_pages_policy,
-                       integer_type reader_store_percent = 5) noexcept
+                       integer_type reader_store_percent = default_reader_store_percent) noexcept
     : _capacity(static_cast<integer_type>(next_power_of_two(static_cast<size_t>(capacity)))),
       _mask(_capacity - 1),
       _bytes_per_batch(static_cast<integer_type>(
