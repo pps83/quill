@@ -90,17 +90,19 @@ private:
 public:
   /***/
   ThreadContext(QueueType queue_type, size_t initial_queue_capacity,
-                QUILL_MAYBE_UNUSED size_t unbounded_queue_max_capacity, HugePagesPolicy huge_pages_policy)
+                QUILL_MAYBE_UNUSED size_t unbounded_queue_max_capacity, HugePagesPolicy huge_pages_policy,
+                bool prefault_queue = true)
     : _queue_type(queue_type)
   {
     if (has_unbounded_queue_type())
     {
       new (&_spsc_queue_union.unbounded_spsc_queue)
-        UnboundedSPSCQueue{initial_queue_capacity, unbounded_queue_max_capacity, huge_pages_policy};
+        UnboundedSPSCQueue{initial_queue_capacity, unbounded_queue_max_capacity, huge_pages_policy, prefault_queue};
     }
     else if (has_bounded_queue_type())
     {
-      new (&_spsc_queue_union.bounded_spsc_queue) BoundedSPSCQueue{initial_queue_capacity, huge_pages_policy};
+      new (&_spsc_queue_union.bounded_spsc_queue) BoundedSPSCQueue{
+        initial_queue_capacity, huge_pages_policy, BoundedSPSCQueue::default_reader_store_percent, prefault_queue};
     }
   }
 
@@ -361,6 +363,13 @@ struct FrontendOptionsValues
   QueueType queue_type;
   HugePagesPolicy huge_pages_policy;
   bool enable_immediate_flush;
+  /**
+   * False leaves the pages of a queue that a thread makes for itself to fault in as they are
+   * written, so that the thread's first log does not wait for all of them. Not compared: it only
+   * concerns the thread that makes the queue. A context the backend makes ahead of time is always
+   * pre-faulted.
+   */
+  bool prefault_queue{true};
 };
 
 class ThreadContextManager
@@ -447,7 +456,8 @@ public:
 
     return std::make_shared<ThreadContext>(
       frontend_options.queue_type, frontend_options.initial_queue_capacity,
-      frontend_options.unbounded_queue_max_capacity, frontend_options.huge_pages_policy);
+      frontend_options.unbounded_queue_max_capacity, frontend_options.huge_pages_policy,
+      frontend_options.prefault_queue);
   }
 
   /**

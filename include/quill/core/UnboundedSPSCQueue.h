@@ -56,9 +56,11 @@ private:
      * Constructor
      * @param bounded_queue_capacity the capacity of the fixed buffer
      * @param huge_pages_policy enables huge pages
+     * @param prefault false leaves the buffer's pages to fault in as they are written
      */
-    explicit Node(size_t bounded_queue_capacity, HugePagesPolicy huge_pages_policy)
-      : bounded_queue(bounded_queue_capacity, huge_pages_policy)
+    explicit Node(size_t bounded_queue_capacity, HugePagesPolicy huge_pages_policy, bool prefault = true)
+      : bounded_queue(bounded_queue_capacity, huge_pages_policy, BoundedSPSCQueue::default_reader_store_percent,
+                      prefault)
     {
     }
 
@@ -90,8 +92,8 @@ public:
    * Constructor
    */
   UnboundedSPSCQueue(size_t initial_bounded_queue_capacity, size_t max_capacity,
-                     HugePagesPolicy huge_pages_policy = quill::HugePagesPolicy::Never)
-    : _producer(new Node(initial_bounded_queue_capacity, huge_pages_policy)),
+                     HugePagesPolicy huge_pages_policy = quill::HugePagesPolicy::Never, bool prefault = true)
+    : _producer(new Node(initial_bounded_queue_capacity, huge_pages_policy, prefault)),
       _max_capacity(next_power_of_two(max_capacity)),
       _consumer(_producer)
   {
