@@ -77,11 +77,14 @@ private:
   ~BackendManager() = default;
 
   /***/
-  QUILL_ATTRIBUTE_COLD void start_backend_thread(BackendOptions const& options)
+  QUILL_ATTRIBUTE_COLD void start_backend_thread(BackendOptions const& options, bool on_current_thread = false)
   {
     // Start the backend worker
-    _backend_worker.run(options);
+    _backend_worker.run(options, on_current_thread);
   }
+
+  /***/
+  QUILL_ATTRIBUTE_COLD void run_backend_on_current_thread() { _backend_worker.run_on_current_thread(); }
 
   /**
    * Calls `start` unless the backend was started and has not been stopped since. The backend is
