@@ -339,7 +339,6 @@ TEST_CASE("bounded_queue_prefaults_the_start_of_its_scratch_space")
 
 TEST_CASE("bounded_queue_without_prefault_faults_in_only_the_pages_written")
 {
-  // Large enough that the Windows heap gives new pages, not a block an earlier test freed
   constexpr size_t capacity{1024u * 1024u};
   BoundedSPSCQueue buffer{capacity, quill::HugePagesPolicy::Never, BoundedSPSCQueue::default_reader_store_percent, false};
 
@@ -389,7 +388,6 @@ static bool page_is_resident(std::byte* page)
 
 TEST_CASE("bounded_queue_without_prefault_has_its_pages_faulted_in_by_the_reader")
 {
-  // Large enough that the Windows heap gives new pages, not a block an earlier test freed
   constexpr size_t capacity{1024u * 1024u};
   BoundedSPSCQueue buffer{capacity, quill::HugePagesPolicy::Never, BoundedSPSCQueue::default_reader_store_percent, false};
 
