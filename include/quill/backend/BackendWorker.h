@@ -549,6 +549,13 @@ public:
                    "in nanoseconds"});
     }
 
+    // The grace period and its cutoffs are wall times, which raw timestamps are not
+    if (options.raw_rdtsc_timestamps && (options.log_timestamp_ordering_grace_period.count() != 0))
+    {
+      QUILL_THROW(QuillError{"BackendOptions::raw_rdtsc_timestamps requires a zero "
+                             "log_timestamp_ordering_grace_period"});
+    }
+
     if (options.rdtsc_resync_interval.count() < 0)
     {
       QUILL_THROW(QuillError{"BackendOptions::rdtsc_resync_interval must not be negative"});
@@ -622,8 +629,7 @@ public:
     validate_options(options);
 
     // _init sets it again on the backend thread; clock conversions may run before that
-    _is_rdtsc_clock_config_valid.store(options.sleep_duration <= options.rdtsc_resync_interval,
-                                       std::memory_order_relaxed);
+    _is_rdtsc_clock_config_valid.store(_is_rdtsc_resync_possible(options), std::memory_order_relaxed);
 
     std::unique_ptr<BackendWorkerLock> backend_worker_lock;
     if (options.check_backend_singleton_instance)
@@ -1260,8 +1266,7 @@ private:
     _draining_shutdown_diagnostics = false;
     _last_error_notification.clear();
     _next_error_notification_time = std::chrono::steady_clock::now();
-    _is_rdtsc_clock_config_valid.store(_options.sleep_duration <= _options.rdtsc_resync_interval,
-                                       std::memory_order_relaxed);
+    _is_rdtsc_clock_config_valid.store(_is_rdtsc_resync_possible(_options), std::memory_order_relaxed);
 
     // Evaluate the printable-character predicate once per byte value, instead of calling the
     // std::function for every character of every formatted message.
@@ -1350,6 +1355,14 @@ private:
    * instead of queuing a request that no backend would process and waiting for it forever.
    */
   void _clear_backend_running_flag() noexcept { LoggerBase::set_backend_running(false); }
+
+  /**
+   * Whether the backend wakes often enough to keep its TSC clock right; with raw timestamps it has none
+   */
+  QUILL_NODISCARD static bool _is_rdtsc_resync_possible(BackendOptions const& options) noexcept
+  {
+    return options.raw_rdtsc_timestamps || (options.sleep_duration <= options.rdtsc_resync_interval);
+  }
 
   /**
    * Serves flush_all(): writes every event queued before the request was taken, then flushes the
@@ -2215,9 +2228,8 @@ private:
                    timestamp_type == TimestampType::WallClockNanoseconds,
                  "Clock returned an invalid TimestampType");
 
-    uint64_t const rdtsc_value = transit_event->timestamp;
-
-    if (timestamp_type == TimestampType::TscTicks)
+    // A raw timestamp is kept as it is, so no clock is made for it, whose calibration sleeps 10 ms
+    if ((timestamp_type == TimestampType::TscTicks) && !_options.raw_rdtsc_timestamps)
     {
       // If using the rdtsc clock, convert the value to nanoseconds since epoch.
       // This conversion ensures that every transit inserted in the buffer below has a timestamp in
@@ -2272,12 +2284,6 @@ private:
         head_deferred = true;
         return false;
       }
-    }
-
-    if (_options.raw_rdtsc_timestamps && (timestamp_type == TimestampType::TscTicks))
-    {
-      // The converted value only served the ordering check above
-      transit_event->timestamp = rdtsc_value;
     }
 
     if (event == MacroMetadata::Event::DynamicMetric)
