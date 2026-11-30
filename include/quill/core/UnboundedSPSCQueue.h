@@ -284,6 +284,16 @@ public:
   }
 
   /**
+   * Only meant to be called by the reader, for the buffer it reads, as
+   * BoundedSPSCQueue::prefault_with() says.
+   */
+  template <typename TFaultPagesIn>
+  void prefault_with(TFaultPagesIn fault_pages_in)
+  {
+    _consumer->bounded_queue.prefault_with(fault_pages_in);
+  }
+
+  /**
    * @note consumer only
    * @return the last record read, or nullptr if none was read
    */
