@@ -76,6 +76,42 @@ public:
   }
 
   /**
+   * Runs the backend on the calling thread, which the application made for it, instead of a thread
+   * of Quill's own. It returns once Backend::stop, called from another thread, ended the backend:
+   * after every queued message was written. A Backend::stop that comes before this call does not
+   * end it; BackendOptions::backend_worker_on_start tells another thread that the backend runs.
+   * @param options Backend options to configure the backend behavior.
+   * @note Concurrent calls to run(), start() and stop() from different threads are not supported.
+   */
+  QUILL_ATTRIBUTE_COLD static void run(BackendOptions const& options)
+  {
+    detail::BackendWorker::validate_options(options);
+
+    bool prepared{false};
+    detail::BackendManager::instance().start_once(
+      [&options, &prepared]()
+      {
+        // As in start(): the singletons the backend touches at its stop exist before atexit
+        (void)detail::SignalHandlerContext::instance();
+        (void)detail::MetricManager::instance();
+
+        detail::BackendManager::instance().start_backend_thread(options, true);
+
+        if (!detail::BackendManager::instance().is_atexit_registered())
+        {
+          detail::BackendManager::instance().set_atexit_registered();
+          std::atexit([]() { Backend::stop(); });
+        }
+        prepared = true;
+      });
+
+    if (prepared)
+    {
+      detail::BackendManager::instance().run_backend_on_current_thread();
+    }
+  }
+
+  /**
    * Starts the backend thread and initialises a signal handler.
    *
    * @param backend_options Backend options to configure the backend behavior.
