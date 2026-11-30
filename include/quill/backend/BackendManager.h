@@ -77,11 +77,14 @@ private:
   ~BackendManager() = default;
 
   /***/
-  QUILL_ATTRIBUTE_COLD void start_backend_thread(BackendOptions const& options)
+  QUILL_ATTRIBUTE_COLD void start_backend_thread(BackendOptions const& options, bool on_current_thread = false)
   {
     // Start the backend worker
-    _backend_worker.run(options);
+    _backend_worker.run(options, on_current_thread);
   }
+
+  /***/
+  QUILL_ATTRIBUTE_COLD void run_backend_on_current_thread() { _backend_worker.run_on_current_thread(); }
 
   /** How the backend was started. A manual worker stays claimed: stop() does not release it */
   enum class Mode : uint8_t
