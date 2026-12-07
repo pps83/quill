@@ -182,6 +182,20 @@ public:
   }
 
   /**
+   * The current node's storage and mask and the producer's Writer, for a producer that writes
+   * records itself: it advances writer_pos and stores the new position in
+   * producer_atomic_writer_pos() to make them visible. All four change when the queue grows.
+   * @note: producer only
+   */
+  QUILL_NODISCARD std::byte* producer_storage() const noexcept { return _storage; }
+  QUILL_NODISCARD size_t producer_mask() const noexcept { return _mask; }
+  QUILL_NODISCARD BoundedSPSCQueue::Writer& producer_writer() noexcept { return _writer; }
+  QUILL_NODISCARD std::atomic<size_t>& producer_atomic_writer_pos() noexcept
+  {
+    return _producer->bounded_queue.atomic_writer_pos();
+  }
+
+  /**
    * Shrinks the queue if capacity is a valid smaller power of 2.
    * @param capacity New target capacity.
    * @note: producer (frontend) is safe to call this - Do not call on the consumer (the backend worker)
