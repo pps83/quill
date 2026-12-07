@@ -366,6 +366,14 @@ public:
   QUILL_NODISCARD integer_type mask() const noexcept { return _mask; }
   QUILL_NODISCARD Writer const& writer() const noexcept { return _writer; }
 
+  /**
+   * For a producer that writes records itself: it advances writer_pos and stores the new position
+   * in atomic_writer_pos() to make them visible to the consumer
+   * @note: producer only
+   */
+  QUILL_NODISCARD Writer& writer() noexcept { return _writer; }
+  QUILL_NODISCARD std::atomic<integer_type>& atomic_writer_pos() noexcept { return _atomic_writer_pos; }
+
 private:
   /** Checks a power-of-two capacity fits the position type and the doubled byte allocation. */
   QUILL_NODISCARD static constexpr bool _is_supported_capacity(size_t rounded_capacity) noexcept
