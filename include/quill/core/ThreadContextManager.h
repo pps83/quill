@@ -504,7 +504,7 @@ public:
     FrontendOptionsValues frontend_options{};
     {
       LockGuard const lock{_spinlock};
-      if ((max_pooled_thread_contexts == 0) || _has_pooled_context(_pool_frontend_options))
+      if ((_pooled_thread_contexts.size() >= max_pooled_thread_contexts) || _has_pooled_context(_pool_frontend_options))
       {
         return;
       }
