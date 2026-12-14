@@ -501,6 +501,9 @@ public:
    * marked for removal and the function returns without waiting. A backend started later removes
    * it; until then, creating a logger with its name throws. A call that has queued its request, or
    * waits for space in a full blocking queue, when the backend stops keeps waiting for a backend.
+   * @note A thread that logged before and exits can no longer log once its thread context is
+   * released: called from a thread_local destructor after that, the function returns without
+   * waiting too, and the running backend removes the logger.
    * @note This function must not be called from backend-thread callbacks because it waits for the backend worker.
    * @note The logger is removed eventually, also while other threads keep logging through other
    * loggers, as long as the timestamps of their records advance: the backend removes it when it
@@ -531,10 +534,10 @@ public:
     std::atomic<bool> logger_removal_complete{false};
     std::atomic<bool>* logger_removal_complete_ptr = &logger_removal_complete;
 
-    if (QUILL_UNLIKELY(!detail::LoggerBase::is_backend_running()))
+    if (QUILL_UNLIKELY(!detail::LoggerBase::is_backend_running() || detail::FrontendThreadState::released))
     {
-      // No backend would process the request: mark the logger as remove_logger() does, and a
-      // backend started later removes it
+      // No backend would process the request, or this thread cannot queue it: mark the logger as
+      // remove_logger() does, and the backend, or one started later, removes it
       detail::LoggerManager::instance().remove_logger(logger);
       return;
     }
