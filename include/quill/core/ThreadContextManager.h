@@ -93,7 +93,9 @@ public:
   ThreadContext(QueueType queue_type, size_t initial_queue_capacity,
                 QUILL_MAYBE_UNUSED size_t unbounded_queue_max_capacity, HugePagesPolicy huge_pages_policy,
                 bool prefault_queue = true, uint32_t numa_node = no_numa_node)
-    : _queue_type(queue_type), _numa_node(numa_node)
+    : _initial_queue_capacity(next_power_of_two(initial_queue_capacity)),
+      _queue_type(queue_type),
+      _numa_node(numa_node)
   {
     if (has_unbounded_queue_type())
     {
@@ -168,6 +170,9 @@ public:
   /** The NUMA node whose memory holds the queue, or no_numa_node */
   QUILL_NODISCARD uint32_t numa_node() const noexcept { return _numa_node; }
 
+  /** The capacity the queue was made with */
+  QUILL_NODISCARD size_t initial_queue_capacity() const noexcept { return _initial_queue_capacity; }
+
   /***/
   QUILL_NODISCARD QUILL_ATTRIBUTE_HOT bool has_bounded_queue_type() const noexcept
   {
@@ -228,10 +233,15 @@ public:
   QUILL_NODISCARD bool is_valid() const noexcept { return _valid.load(std::memory_order_acquire); }
 
   /**
-   * Hands a pooled context, drained by the backend, to the calling thread
+   * Hands a pooled context, drained by the backend, to the calling thread, whose own limit its
+   * queue grows to
    */
-  void reuse_for_current_thread()
+  void reuse_for_current_thread(size_t unbounded_queue_max_capacity)
   {
+    if (has_unbounded_queue_type())
+    {
+      _spsc_queue_union.unbounded_spsc_queue.set_max_capacity(unbounded_queue_max_capacity);
+    }
     _thread_id = std::to_string(get_thread_id());
     _thread_name = get_thread_name();
     _conditional_arg_size_cache.clear();
@@ -317,6 +327,7 @@ private:
   void* _compact_queue_state{nullptr}; /**< backend-owned, see compact_queue_state() */
   size_t _logger_removal_target{0}; /**< backend-owned, see BackendWorker::_start_logger_removal() */
   bool _seen_by_backend{false}; /**< the backend listed it since its thread took it; written by both, ordered by the manager's lock */
+  size_t const _initial_queue_capacity;
   QueueType _queue_type;
   uint32_t const _numa_node;
   bool _last_event_larger_than_queue{false}; /**< frontend only, see drop_event_if_larger_than_queue() */
@@ -381,8 +392,8 @@ struct FrontendOptionsValues
   bool prefault_queue{true};
   /**
    * The NUMA node whose memory holds the queue of the thread that makes it, or no_numa_node. Not
-   * compared, as prefault_queue. A thread takes a pooled context of its own node only, and the
-   * backend makes the spare for the node of the thread that took a context last.
+   * compared, as prefault_queue. A thread takes a pooled context of its own node and starting
+   * capacity only, and the backend makes the spare like that of the thread that took a context last.
    */
   uint32_t numa_node{no_numa_node};
 };
@@ -455,7 +466,7 @@ public:
 
       for (size_t i = _pooled_thread_contexts.size(); i != 0; --i)
       {
-        if (_pooled_thread_contexts[i - 1]->numa_node() == frontend_options.numa_node)
+        if (_has_queue_for(*_pooled_thread_contexts[i - 1], frontend_options))
         {
           thread_context = std::move(_pooled_thread_contexts[i - 1]);
           _pooled_thread_contexts.erase(_pooled_thread_contexts.begin() + static_cast<std::ptrdiff_t>(i - 1));
@@ -469,7 +480,7 @@ public:
 
     if (thread_context)
     {
-      thread_context->reuse_for_current_thread();
+      thread_context->reuse_for_current_thread(frontend_options.unbounded_queue_max_capacity);
       return thread_context;
     }
 
@@ -493,7 +504,7 @@ public:
     FrontendOptionsValues frontend_options{};
     {
       LockGuard const lock{_spinlock};
-      if ((max_pooled_thread_contexts == 0) || _has_pooled_context(_pool_frontend_options.numa_node))
+      if ((max_pooled_thread_contexts == 0) || _has_pooled_context(_pool_frontend_options))
       {
         return;
       }
@@ -629,10 +640,10 @@ public:
                  "ThreadContextManager::remove_shared_invalidated_thread_context()");
     _invalid_thread_context_count.fetch_sub(1, std::memory_order_relaxed);
 
-    if (_has_grown_queue(*removed_thread_context))
+    if (_has_resized_queue(*removed_thread_context))
     {
       // Freed, so new threads start small; the backend makes a spare of the initial size if none is left
-      if (!_has_pooled_context(_pool_frontend_options.numa_node))
+      if (!_has_pooled_context(_pool_frontend_options))
       {
         _spare_thread_context_wanted.store(true, std::memory_order_relaxed);
       }
@@ -687,12 +698,23 @@ private:
                      : (_frontend_options == frontend_options);
   }
 
-  /** Under the lock: whether a pooled context has its queue in the node's memory */
-  QUILL_NODISCARD bool _has_pooled_context(uint32_t numa_node) const noexcept
+  /**
+   * Whether the context's queue is the one a thread with these options would make: in the memory of
+   * its node and with its starting capacity. The capacity it may grow to is the thread's own
+   */
+  QUILL_NODISCARD static bool _has_queue_for(ThreadContext const& thread_context,
+                                             FrontendOptionsValues const& frontend_options) noexcept
+  {
+    return (thread_context.numa_node() == frontend_options.numa_node) &&
+      (thread_context.initial_queue_capacity() == next_power_of_two(frontend_options.initial_queue_capacity));
+  }
+
+  /** Under the lock: whether a pooled context has the queue that a thread with these options needs */
+  QUILL_NODISCARD bool _has_pooled_context(FrontendOptionsValues const& frontend_options) const noexcept
   {
     for (auto const& thread_context : _pooled_thread_contexts)
     {
-      if (thread_context->numa_node() == numa_node)
+      if (_has_queue_for(*thread_context, frontend_options))
       {
         return true;
       }
@@ -701,13 +723,12 @@ private:
   }
 
   /**
-   * True when an unbounded queue grew past the capacity new threads start with
+   * True when an unbounded queue no longer has the capacity it was made with: it grew, or was shrunk
    */
-  QUILL_NODISCARD bool _has_grown_queue(ThreadContext const& thread_context) const noexcept
+  QUILL_NODISCARD static bool _has_resized_queue(ThreadContext const& thread_context) noexcept
   {
     return thread_context.has_unbounded_queue_type() &&
-      (thread_context.get_spsc_queue_union().unbounded_spsc_queue.capacity() >
-       next_power_of_two(_pool_frontend_options.initial_queue_capacity));
+      (thread_context.get_spsc_queue_union().unbounded_spsc_queue.capacity() != thread_context.initial_queue_capacity());
   }
 
   ThreadContextManager()
