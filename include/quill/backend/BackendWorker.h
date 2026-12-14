@@ -187,6 +187,16 @@ public:
   }
 
   /**
+   * @return whether the timeout has passed since start. The longest durations overflow a deadline
+   */
+  QUILL_NODISCARD static bool has_elapsed(std::chrono::steady_clock::time_point start,
+                                          std::chrono::steady_clock::time_point now,
+                                          std::chrono::nanoseconds timeout) noexcept
+  {
+    return (now - start) >= timeout;
+  }
+
+  /**
    * The second half of flush_all: waits until the backend served the request or the timeout passes.
    * Called again after a timeout, it still waits for the messages queued before the request, not
    * for later ones.
@@ -200,10 +210,10 @@ public:
       return false;
     }
 
-    auto const deadline = std::chrono::steady_clock::now() + timeout;
+    auto const start = std::chrono::steady_clock::now();
     while (_flush_all_completed.load(std::memory_order_acquire) < request)
     {
-      if (std::chrono::steady_clock::now() >= deadline)
+      if (has_elapsed(start, std::chrono::steady_clock::now(), timeout))
       {
         return false;
       }
