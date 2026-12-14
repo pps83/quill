@@ -189,6 +189,15 @@ public:
   }
 
   /**
+   * Sets the capacity the queue may grow to, the limit of the thread that writes it from now on
+   * @note: producer only
+   */
+  void set_max_capacity(size_t max_capacity) noexcept
+  {
+    _max_capacity = next_power_of_two(max_capacity);
+  }
+
+  /**
    * The current node's storage and mask and the producer's Writer, for a producer that writes
    * records itself: it advances writer_pos and stores the new position in
    * producer_atomic_writer_pos() to make them visible. All four change when the queue grows.
