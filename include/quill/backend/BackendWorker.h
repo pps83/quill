@@ -614,7 +614,8 @@ public:
   }
 
   /**
-   * Starts the backend worker thread without waiting for it to run. With on_current_thread it
+   * Starts the backend worker thread and waits only until it has stored its id, which signal
+   * handlers need, not for its initialization. With on_current_thread it
    * makes no thread: run_on_current_thread() then runs the backend on the thread that calls it.
    * @throws std::runtime_error, std::system_error on failures
    */
@@ -738,7 +739,7 @@ public:
         _has_worker_thread_exited.store(true);
       };
 
-    // Set before the thread exists, so a stop() that comes before the thread runs still ends it
+    // Set before the thread exists, so a stop() that comes before the thread is initialized still ends it
     _is_worker_running.store(true);
 
     if (on_current_thread)
@@ -749,7 +750,7 @@ public:
       return;
     }
 
-    // start() returns before the thread runs, and a flush_log() right after it must wait for the thread
+    // start() returns before the thread is initialized, and a flush_log() right after it must wait for the thread
     LoggerBase::set_backend_running(true);
 
     std::thread worker;
@@ -769,6 +770,12 @@ public:
 
     // Move the worker ownership to our class
     _worker_thread.swap(worker);
+
+    // The thread stores its id first thing
+    while (_worker_thread_id.load() == 0)
+    {
+      std::this_thread::yield();
+    }
   }
 
   /**

@@ -70,7 +70,7 @@ public:
         (void)detail::SignalHandlerContext::instance();
         (void)detail::MetricManager::instance();
 
-        // Run the backend worker thread, without waiting for it to start
+        // Run the backend worker thread, without waiting for its initialization
         detail::BackendManager::instance().start_backend_thread(options);
 
         // The handlers of init_signal_handler() on Windows also flush through this thread
@@ -173,14 +173,8 @@ public:
 #endif
           signal_handler_initialized = true;
 
-          // Run the backend worker thread, without waiting for it to start
+          // Run the backend worker thread, without waiting for its initialization
           detail::BackendManager::instance().start_backend_thread(backend_options);
-
-          // The signal handler needs the backend thread's id, set once the thread has started
-          while (detail::BackendManager::instance().get_backend_thread_id() == 0)
-          {
-            std::this_thread::yield();
-          }
 
           // We need to update the signal handler with some backend thread details
           signal_handler_context.backend_thread_id.store(
